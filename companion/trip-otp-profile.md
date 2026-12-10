@@ -3,7 +3,7 @@
 ## A Companion Specification to draft-ayerbe-trip-protocol-05
 
 **Authors:** C. Ayerbe Posada (ULISSY s.r.l.)
-**Status:** Working Draft (Pre-Draft), version 0.1
+**Status:** Working Draft (Pre-Draft), version 0.2
 **Date:** December 2026
 **Companion to:** draft-ayerbe-trip-protocol-05 (TRIP: Trajectory-based Recognition of Identity Proof)
 
@@ -29,8 +29,8 @@ The profile does not change any message of the base protocol. It adds:
 (1) a signed **Display Context** from which the nonce is derived, so the
 user approves exactly what was shown to them; (2) a **number-matching
 code** against push fatigue; (3) an **enrolment** ceremony binding a TRIP
-identity to a Relying Party account; (4) an **HTTPS/JSON transport
-binding**; and (5) a mapping to OpenID Connect `acr` values.
+identity to a Relying Party account; (4) a hardware-backed **device key** bound to the identity;
+(5) an **HTTPS/JSON transport binding**; and (6) a mapping to OpenID Connect `acr` values.
 
 ---
 
@@ -198,7 +198,7 @@ Enrolment binds a TRIP identity key to one account at one Relying Party.
      3 => bstr .size 32,     ; identity public key
      4 => tstr,              ; device label chosen by the user
      5 => uint,              ; breadcrumb count at enrolment
-     ? 6 => bstr,            ; device-key attestation, see Section 8.3
+     6 => device-key-binding, ; see Section 8.3.1
    }
    ```
    and posts it, with the signature, to the Relying Party.
@@ -235,7 +235,8 @@ credentials or mutual TLS.
   "identity_key": "<base64url, 32 bytes>",
   "display_context": "<base64url dCBOR>",
   "display_context_sig": "<base64url, 64 bytes>",
-  "freshness_window": 60
+  "freshness_window": 60,
+  "device_key": "<base64url SEC1 P-256 point, optional, Section 8.3.2>"
 }
 ```
 
@@ -285,7 +286,8 @@ request signature of the identity key over
 ```json
 {
   "decision": "approve",
-  "liveness_response": "<base64url dCBOR LivenessResponse>"
+  "liveness_response": "<base64url dCBOR LivenessResponse>",
+  "device_sig": "<base64url, Section 8.3.2>"
 }
 ```
 
@@ -341,17 +343,66 @@ The match code (Section 4) and the three-mismatch rejection limit
 repeated-prompt attacks. Relying Parties SHOULD rate-limit TRIP-OTP
 requests per account (RECOMMENDED: 5 per 10 minutes).
 
-### 8.3 Key Custody
+### 8.3 Key Custody and the Device Key
 
-The identity key signs every LivenessResponse, so its custody sets the
-strength of the factor. A key that synchronises to a cloud account
-(for example iCloud Keychain) can be used from any device on that
-account and is not a possession factor of one device. A TRIP app used
-for TRIP-OTP SHOULD keep the identity key device-bound. Where the
-platform's hardware keystore cannot hold Ed25519 keys, an app MAY add a
-hardware-backed device key bound to the identity, and carry its
-platform attestation in field 6 of the enrol-statement; the format of
-that extension is left to a later version of this profile.
+The identity key signs every LivenessResponse. A key that synchronises
+to a cloud account (for example iCloud Keychain) can be used from any
+device on that account, so on its own it is not a possession factor of
+one phone. Platform hardware keystores (Apple Secure Enclave, Android
+StrongBox or TEE) do not hold Ed25519 keys.
+
+A TRIP app used for TRIP-OTP therefore MUST create a **device key**:
+an ECDSA P-256 key generated in the hardware keystore, not exportable,
+and usable only after local user verification (biometric or device
+passcode). The identity key is unchanged and keeps its role as the TRIP
+identity; the device key proves that the approval came from the one
+enrolled phone. Section 8.3.1 defines how it is bound at enrolment and
+Section 8.3.2 how it is used.
+
+#### 8.3.1 Binding at Enrolment
+
+Field 6 of the enrol-statement carries:
+
+```
+device-key-binding = {
+  0 => bstr,              ; device public key, SEC1 uncompressed P-256
+                          ; point (65 bytes)
+  1 => tstr,              ; attestation format: "apple-appattest",
+                          ; "android-key", or "none"
+  ? 2 => bstr,            ; platform attestation object, format per 1,
+                          ; whose challenge is
+                          ; SHA-256("TRIP-OTP-dev-v1" || 0x1F || enrol_nonce)
+  3 => bstr .size 64,     ; device signature (ECDSA P-256 with SHA-256,
+                          ; raw r||s, 64 bytes) over
+                          ; "TRIP-OTP-dev-v1" || 0x1F || enrol_nonce
+                          ; || identity public key
+}
+```
+
+The identity key's signature over the whole enrol-statement binds the
+device key to the identity; field 3 proves possession of the device
+key. The Relying Party MUST verify both, and SHOULD verify the platform
+attestation when present. A Relying Party policy MAY refuse format
+`"none"`. The Relying Party stores the device public key with the
+enrolled identity.
+
+#### 8.3.2 Use at Approval
+
+When the TRIP app posts a LivenessResponse (Section 6.2) it MUST add:
+
+```json
+"device_sig": "<base64url raw r||s ECDSA P-256 signature over
+               'TRIP-OTP-dev-v1' || 0x1F || dCBOR(LivenessResponse)>"
+```
+
+The Verifier MUST check `device_sig` against the device public key
+registered for this identity and Relying Party, and MUST refuse the
+response (`failed`) when it does not verify. The Verifier learns the
+device public key from the Relying Party at the first request for an
+identity (an optional `"device_key"` member of `POST /v1/otp/requests`).
+
+The base-protocol LivenessResponse and PoH Certificate are unchanged;
+the device signature is a property of this profile's transport.
 
 ### 8.4 Replay
 
@@ -399,11 +450,10 @@ per-user trajectory data to the employer.
 
 ## 11. Open Issues
 
-1. Format of the device-key attestation extension (Section 8.3).
-2. A CIBA binding for `hitl.*` purposes.
-3. Whether the Relying Party's Display Context signature should use a
+1. A CIBA binding for `hitl.*` purposes.
+2. Whether the Relying Party's Display Context signature should use a
    COSE_Sign1 structure instead of a bare Ed25519 signature.
-4. Registration of the `acr` values and an `application/trip-otp+json`
+3. Registration of the `acr` values and an `application/trip-otp+json`
    media type.
 
 ## 12. References
