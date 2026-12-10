@@ -100,3 +100,7 @@ cargo test
 This is the reference Verifier implementation for TRIP Protocol draft-03.
 Production deployment will run as a standalone service behind the
 GNS backend (Node.js), accessible via HTTP API.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

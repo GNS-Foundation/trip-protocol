@@ -3,7 +3,7 @@ name = "trip-verifier"
 version = "0.1.0"
 edition = "2021"
 description = "TRIP Protocol Criticality Engine — Verifier implementation"
-license = "BSL-1.1"
+license = "Apache-2.0"
 authors = ["Camilo Ayerbe Posada <cayerbe@gmail.com>"]
 repository = "https://github.com/GNS-Foundation/trip-protocol"
 
